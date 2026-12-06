@@ -50,7 +50,24 @@ STARTUP_DELAY_SECONDS=15 python app.py
 ```
 
 ### Build & Run Container
+
+The [`Dockerfile`](Dockerfile) implements a multi-stage, digest-pinned build:
+- **Pinned Base Image:** `python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1` (verified official multi-arch OCI index digest).
+- **Build-Time Verification:** Stage 1 (`builder`) compiles and executes `app.py --test-mode` before copying only `/app/app.py` to the minimal runtime stage.
+- **No Environment Baking:** Environment-specific values (`ENVIRONMENT`, `LOG_LEVEL`) are intentionally excluded from image layers and supplied externally by environment ConfigMaps.
+- **Non-Root Runtime:** Executes as `10001:10001` compatible with Kubernetes `restricted` Pod Security Standards and `readOnlyRootFilesystem: true`.
+
+#### Build Arguments
+| Argument | Default | Purpose |
+| :--- | :--- | :--- |
+| `BUILD_REVISION` | `local-dev` | Git commit SHA recorded in `org.opencontainers.image.revision` OCI label. |
+| `BUILD_DATE` | `unknown` | RFC 3339 UTC timestamp recorded in `org.opencontainers.image.created`. |
+| `IMAGE_VERSION` | `1.0.0` | Semantic/release version metadata recorded in `org.opencontainers.image.version`. |
+
 ```bash
-docker build -t sample-api:1.0.0 .
+docker build \
+  --build-arg BUILD_REVISION="$(git rev-parse HEAD)" \
+  --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  -t sample-api:1.0.0 .
 docker run -p 8080:8080 sample-api:1.0.0
 ```

@@ -1,0 +1,27 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: sample-api-prod
+  namespace: argocd
+  labels:
+    environment: prod
+    app.kubernetes.io/part-of: production-eks-platform
+spec:
+  project: sample-api
+  source:
+    repoURL: "https://github.com/Vaibhav1Jadhav/production-eks-platform.git"
+    targetRevision: main
+    path: kubernetes/environments/prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: sample-workloads-prod
+  # PRODUCTION SAFETY BOUNDARY:
+  # No syncPolicy.automated block is configured for production.
+  # 1. GitHub Protected Environment (prod) + PR merge govern Git desired state.
+  # 2. Argo CD RBAC (argocd-rbac-cm) governs manual sync authorization to prod.
+  # 3. PreSync hook artifact-bootstrap-guard rejects all-zero bootstrap sentinels.
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=false
+      - PruneLast=true
+      - RespectIgnoreDifferences=true

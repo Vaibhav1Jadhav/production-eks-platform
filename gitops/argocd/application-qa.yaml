@@ -1,0 +1,24 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: sample-api-qa
+  namespace: argocd
+  labels:
+    environment: qa
+    app.kubernetes.io/part-of: production-eks-platform
+spec:
+  project: sample-api
+  source:
+    repoURL: "https://github.com/Vaibhav1Jadhav/production-eks-platform.git"
+    targetRevision: main
+    path: kubernetes/environments/qa
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: sample-workloads-qa
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false
+      - PruneLast=true

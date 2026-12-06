@@ -1,0 +1,73 @@
+# ==============================================================================
+# Argo CD PreSync Bootstrap & Digest Safety Guard
+# ==============================================================================
+# Prevents deploying the all-zero BOOTSTRAP_SENTINEL or any mutable image tag.
+# Kustomize replacements inject the rendered Deployment container image into
+# TARGET_IMAGE before Argo CD executes PreSync.
+# ==============================================================================
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: artifact-bootstrap-guard
+  labels:
+    app.kubernetes.io/name: sample-api
+    app.kubernetes.io/component: deployment-guard
+    app.kubernetes.io/part-of: production-eks-platform
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sample-api
+        app.kubernetes.io/component: deployment-guard
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: guard
+          image: python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TARGET_IMAGE
+              value: "UNPOPULATED_BY_KUSTOMIZE"
+          command:
+            - "python"
+            - "-c"
+            - |
+              import os, re, sys
+              img = os.environ.get("TARGET_IMAGE", "")
+              sentinel = "0" * 64
+              if "@sha256:" not in img:
+                  print(f"BLOCKED: Image reference '{img}' does not contain an immutable @sha256: digest.")
+                  sys.exit(1)
+              digest = img.split("@sha256:", 1)[1]
+              if digest == sentinel:
+                  print("BLOCKED: All-zero bootstrap sentinel digest cannot be deployed to Kubernetes.")
+                  sys.exit(1)
+              if not re.fullmatch(r"[a-f0-9]{64}", digest):
+                  print(f"BLOCKED: Invalid SHA-256 digest format '{digest}'.")
+                  sys.exit(1)
+              print("VERIFIED: Immutable non-sentinel digest reference confirmed for deployment.")
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi

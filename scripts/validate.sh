@@ -286,18 +286,41 @@ fi
 # ------------------------------------------------------------------------------
 # 6. Kustomize Build Validation (Optional Tool Check)
 # ------------------------------------------------------------------------------
-echo -e "\n6. Kustomize Build Check (sample-api, stateful-demo, secret-demo, external-secret-demo & openbao-external-secret-demo)"
+echo -e "\n6. Kustomize Build Check (workloads & environment overlays)"
+KUST_DIRS=(
+  "kubernetes/workloads/sample-api"
+  "kubernetes/workloads/stateful-demo"
+  "kubernetes/workloads/secret-demo"
+  "kubernetes/workloads/external-secret-demo"
+  "kubernetes/workloads/openbao-external-secret-demo"
+  "kubernetes/environments/dev"
+  "kubernetes/environments/qa"
+  "kubernetes/environments/staging"
+  "kubernetes/environments/prod"
+)
 if command -v kustomize >/dev/null 2>&1; then
-  if kustomize build kubernetes/workloads/sample-api >/dev/null 2>&1 && kustomize build kubernetes/workloads/stateful-demo >/dev/null 2>&1 && kustomize build kubernetes/workloads/secret-demo >/dev/null 2>&1 && kustomize build kubernetes/workloads/external-secret-demo >/dev/null 2>&1 && kustomize build kubernetes/workloads/openbao-external-secret-demo >/dev/null 2>&1; then
-    log_pass "kustomize build succeeded for sample-api, stateful-demo, secret-demo, external-secret-demo and openbao-external-secret-demo"
+  KUST_FAIL=0
+  for kd in "${KUST_DIRS[@]}"; do
+    if ! kustomize build "$kd" >/dev/null 2>&1; then
+      KUST_FAIL=1
+    fi
+  done
+  if [ "$KUST_FAIL" -eq 0 ]; then
+    log_pass "kustomize build succeeded for all workloads and environment overlays"
   else
-    log_fail "kustomize build failed for workloads"
+    log_fail "kustomize build failed for one or more workloads/overlays"
   fi
 elif command -v kubectl >/dev/null 2>&1; then
-  if kubectl kustomize kubernetes/workloads/sample-api >/dev/null 2>&1 && kubectl kustomize kubernetes/workloads/stateful-demo >/dev/null 2>&1 && kubectl kustomize kubernetes/workloads/secret-demo >/dev/null 2>&1 && kubectl kustomize kubernetes/workloads/external-secret-demo >/dev/null 2>&1 && kubectl kustomize kubernetes/workloads/openbao-external-secret-demo >/dev/null 2>&1; then
-    log_pass "kubectl kustomize succeeded for sample-api, stateful-demo, secret-demo, external-secret-demo and openbao-external-secret-demo"
+  KUST_FAIL=0
+  for kd in "${KUST_DIRS[@]}"; do
+    if ! kubectl kustomize "$kd" >/dev/null 2>&1; then
+      KUST_FAIL=1
+    fi
+  done
+  if [ "$KUST_FAIL" -eq 0 ]; then
+    log_pass "kubectl kustomize succeeded for all workloads and environment overlays"
   else
-    log_fail "kubectl kustomize failed for workloads"
+    log_fail "kubectl kustomize failed for one or more workloads/overlays"
   fi
 else
   log_skip "kustomize or kubectl not installed in PATH (rendering check skipped)"
@@ -308,8 +331,14 @@ fi
 # ------------------------------------------------------------------------------
 echo -e "\n7. Kubectl Client Dry-Run Check"
 if command -v kubectl >/dev/null 2>&1; then
-  if kubectl apply --dry-run=client -k kubernetes/workloads/sample-api >/dev/null 2>&1 && kubectl apply --dry-run=client -k kubernetes/workloads/stateful-demo >/dev/null 2>&1 && kubectl apply --dry-run=client -k kubernetes/workloads/secret-demo >/dev/null 2>&1 && kubectl apply --dry-run=client -k kubernetes/workloads/external-secret-demo >/dev/null 2>&1 && kubectl apply --dry-run=client -k kubernetes/workloads/openbao-external-secret-demo >/dev/null 2>&1; then
-    log_pass "kubectl apply --dry-run=client succeeded for sample-api, stateful-demo, secret-demo, external-secret-demo and openbao-external-secret-demo"
+  DRY_FAIL=0
+  for kd in "${KUST_DIRS[@]}"; do
+    if ! kubectl apply --dry-run=client -k "$kd" >/dev/null 2>&1; then
+      DRY_FAIL=1
+    fi
+  done
+  if [ "$DRY_FAIL" -eq 0 ]; then
+    log_pass "kubectl apply --dry-run=client succeeded for all workloads and environment overlays"
   else
     log_fail "kubectl apply --dry-run=client failed"
   fi
@@ -1041,6 +1070,312 @@ else
 fi
 
 # ------------------------------------------------------------------------------
+# 18. Milestone #27: Dockerfile, GitHub Actions Security & Supply-Chain Policy
+# ------------------------------------------------------------------------------
+echo -e "\n18. Milestone #27: Container Build & CI Supply-Chain Policy Check"
+if [ -n "$PYTHON_CMD" ] && [ -f "examples/sample-api/Dockerfile" ] && [ -d ".github/workflows" ]; then
+  CI_SUPPLY_CHECK=$($PYTHON_CMD - << 'EOF'
+import os, re, sys
+
+# 1. Dockerfile hardening checks
+with open("examples/sample-api/Dockerfile", "r", encoding="utf-8") as f:
+    df = f.read()
+
+verified_base = "python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1"
+if f"{verified_base} AS builder" not in df or f"{verified_base} AS runtime" not in df:
+    print("Dockerfile must use multi-stage build pinned to verified base digest in builder and runtime")
+    sys.exit(1)
+
+if ":latest" in df:
+    print("Dockerfile must not use mutable :latest tag")
+    sys.exit(1)
+
+if "USER 10001:10001" not in df or "HEALTHCHECK" not in df:
+    print("Dockerfile must enforce USER 10001:10001 and HEALTHCHECK")
+    sys.exit(1)
+
+if re.search(r'^\s*(ENV|ARG)\s+ENVIRONMENT\b', df, re.MULTILINE):
+    print("Dockerfile must not bake environment-specific ENVIRONMENT variable")
+    sys.exit(1)
+
+# 2. GitHub Actions workflow checks
+wf_files = ["ci-validate.yml", "build-and-publish.yml", "promote-artifact.yml"]
+for wf in wf_files:
+    p = os.path.join(".github/workflows", wf)
+    if not os.path.isfile(p):
+        print(f"Missing workflow: {p}")
+        sys.exit(1)
+    with open(p, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    if "permissions:" not in text:
+        print(f"{wf} missing explicit permissions block")
+        sys.exit(1)
+
+    # Every uses: must pin to a 40-char commit SHA
+    uses_lines = re.findall(r'uses:\s*([^\s#]+)', text)
+    if not uses_lines:
+        print(f"{wf} contains no action references")
+        sys.exit(1)
+    for u in uses_lines:
+        if not re.match(r'^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_./-]+@[a-f0-9]{40}$', u):
+            print(f"{wf} contains unpinned or non-SHA action reference: {u}")
+            sys.exit(1)
+
+with open(".github/workflows/ci-validate.yml", "r", encoding="utf-8") as f:
+    ci_val = f.read()
+for forbidden in ["packages: write", "id-token: write", "contents: write"]:
+    if forbidden in ci_val:
+        print(f"ci-validate.yml must remain read-only; found {forbidden}")
+        sys.exit(1)
+
+with open(".github/workflows/build-and-publish.yml", "r", encoding="utf-8") as f:
+    bp = f.read()
+if "pull_request:" in bp:
+    print("build-and-publish.yml must not run privileged publish jobs on pull_request")
+    sys.exit(1)
+for req in ["packages: write", "id-token: write", "attestations: write", "trivy-action", "sbom-action", "attest-build-provenance", "attest-sbom"]:
+    if req not in bp:
+        print(f"build-and-publish.yml missing required security/attestation control: {req}")
+        sys.exit(1)
+
+with open(".github/workflows/promote-artifact.yml", "r", encoding="utf-8") as f:
+    prom = f.read()
+for req in ["cancel-in-progress: false", "environment: ${{ inputs.target_environment }}", "create-github-app-token", "promote-digest.sh", "verify-artifact-identity.sh", "gh attestation verify"]:
+    if req not in prom:
+        print(f"promote-artifact.yml missing required control: {req}")
+        sys.exit(1)
+if "docker/build-push-action" in prom or "docker build" in prom:
+    print("promote-artifact.yml must NEVER rebuild container images")
+    sys.exit(1)
+# Prevent script injection via direct ${{ inputs.* }} interpolation inside run: blocks
+in_run = False
+run_indent = 0
+for idx, line in enumerate(prom.splitlines(), 1):
+    m_run = re.match(r'^(\s*)run:\s*\|', line)
+    if m_run:
+        in_run = True
+        run_indent = len(m_run.group(1))
+        continue
+    if in_run:
+        if line.strip() == "" or (len(line) - len(line.lstrip(" "))) > run_indent:
+            if "${{ inputs." in line or "${{ github.actor" in line:
+                print(f"promote-artifact.yml:{idx} interpolates untrusted input/actor directly in run block; pass via env:")
+                sys.exit(1)
+        else:
+            in_run = False
+
+print("OK")
+EOF
+)
+  if [ $? -eq 0 ]; then
+    log_pass "Dockerfile multi-stage digest pinning & SHA-pinned least-privilege CI/promotion workflows verified"
+  else
+    log_fail "CI/Container supply-chain check failed: $CI_SUPPLY_CHECK"
+  fi
+else
+  log_skip "Python, Dockerfile, or .github/workflows unavailable"
+fi
+
+# ------------------------------------------------------------------------------
+# 19. Milestone #27: Environment Overlays, PreSync Guard & Argo CD Policy Check
+# ------------------------------------------------------------------------------
+echo -e "\n19. Milestone #27: Environment Overlays, PreSync Guard & Argo CD Policy Check"
+if [ -n "$PYTHON_CMD" ] && [ -d "kubernetes/environments" ] && [ -d "gitops/argocd" ]; then
+  GITOPS_CHECK=$($PYTHON_CMD - << 'EOF'
+import os, re, sys
+
+envs = {
+    "dev": ("sample-workloads-dev", 1, 0, True),
+    "qa": ("sample-workloads-qa", 2, 1, True),
+    "staging": ("sample-workloads-staging", 3, None, True),
+    "prod": ("sample-workloads-prod", 3, None, False),
+}
+
+guard_path = "kubernetes/environments/_shared/bootstrap-guard/bootstrap-guard-job.yaml"
+if not os.path.isfile(guard_path):
+    print("Missing shared PreSync bootstrap guard job")
+    sys.exit(1)
+with open(guard_path, "r", encoding="utf-8") as f:
+    guard = f.read()
+for req in ["argocd.argoproj.io/hook: PreSync", "backoffLimit: 0", "runAsNonRoot: true", "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1"]:
+    if req not in guard:
+        print(f"Bootstrap guard missing required hardening/hook setting: {req}")
+        sys.exit(1)
+
+for env, (ns, exp_rep, exp_pdb, expect_auto) in envs.items():
+    edir = os.path.join("kubernetes/environments", env)
+    kust_p = os.path.join(edir, "kustomization.yaml")
+    cm_p = os.path.join(edir, "configmap.yaml")
+    dep_p = os.path.join(edir, "deployment-patch.yaml")
+    ns_p = os.path.join(edir, "namespace-patch.yaml")
+    for p in [kust_p, cm_p, dep_p, ns_p]:
+        if not os.path.isfile(p):
+            print(f"Missing overlay file: {p}")
+            sys.exit(1)
+
+    kust = open(kust_p, encoding="utf-8").read()
+    cm = open(cm_p, encoding="utf-8").read()
+    dep = open(dep_p, encoding="utf-8").read()
+    ns_txt = open(ns_p, encoding="utf-8").read()
+
+    if f"namespace: {ns}" not in kust:
+        print(f"{kust_p} missing namespace: {ns}")
+        sys.exit(1)
+    if "../../workloads/sample-api" not in kust or "../_shared/bootstrap-guard" not in kust:
+        print(f"{kust_p} must reference sample-api base and _shared/bootstrap-guard")
+        sys.exit(1)
+    if "artifact-bootstrap-guard" not in kust or "replacements:" not in kust:
+        print(f"{kust_p} missing Kustomize replacement binding for artifact-bootstrap-guard")
+        sys.exit(1)
+    if re.search(r'^\s*newTag\s*:', kust, re.MULTILINE) or not re.search(r'^\s*digest:\s*sha256:[a-f0-9]{64}', kust, re.MULTILINE):
+        print(f"{kust_p} must pin immutable sha256 digest and avoid mutable newTag")
+        sys.exit(1)
+    if f'ENVIRONMENT: "{env}"' not in cm:
+        print(f"{cm_p} missing ENVIRONMENT: \"{env}\"")
+        sys.exit(1)
+    rep_m = re.search(r'replicas:\s*(\d+)', dep)
+    if not rep_m or int(rep_m.group(1)) != exp_rep:
+        print(f"{dep_p} expected replicas: {exp_rep}")
+        sys.exit(1)
+    if "pod-security.kubernetes.io/enforce: restricted" not in ns_txt:
+        print(f"{ns_p} must enforce restricted PSS")
+        sys.exit(1)
+    if exp_pdb is not None:
+        pdb_p = os.path.join(edir, "pdb-patch.yaml")
+        if not os.path.isfile(pdb_p):
+            print(f"Missing {pdb_p}")
+            sys.exit(1)
+        pdb = open(pdb_p, encoding="utf-8").read()
+        pm = re.search(r'minAvailable:\s*(\d+)', pdb)
+        if not pm or int(pm.group(1)) != exp_pdb or exp_rep <= int(pm.group(1)):
+            print(f"{pdb_p} invalid PDB arithmetic for replicas={exp_rep}")
+            sys.exit(1)
+
+    app_p = f"gitops/argocd/application-{env}.yaml"
+    if not os.path.isfile(app_p):
+        print(f"Missing Argo CD Application: {app_p}")
+        sys.exit(1)
+    app = open(app_p, encoding="utf-8").read()
+    if f"path: kubernetes/environments/{env}" not in app or f"namespace: {ns}" not in app:
+        print(f"{app_p} path/namespace mismatch")
+        sys.exit(1)
+    has_auto = "automated:" in app and "selfHeal: true" in app and "prune: true" in app
+    if expect_auto and not has_auto:
+        print(f"{app_p} must enable automated prune + selfHeal")
+        sys.exit(1)
+    if not expect_auto and "automated:" in app:
+        print(f"{app_p} MUST NOT configure automated sync for production")
+        sys.exit(1)
+
+if not os.path.isfile("gitops/argocd/project-sample-api.yaml"):
+    print("Missing gitops/argocd/project-sample-api.yaml")
+    sys.exit(1)
+
+print("OK")
+EOF
+)
+  if [ $? -eq 0 ]; then
+    log_pass "Environment overlays (dev/qa/staging/prod), PreSync bootstrap guard, PDB math, and Argo CD sync policies verified"
+  else
+    log_fail "Overlay/Argo CD check failed: $GITOPS_CHECK"
+  fi
+else
+  log_skip "Python, kubernetes/environments, or gitops/argocd unavailable"
+fi
+
+# ------------------------------------------------------------------------------
+# 20. Milestone #27: Isolated Promotion & Rollback Functional Unit Tests
+# ------------------------------------------------------------------------------
+echo -e "\n20. Milestone #27: Promotion & Identity Script Functional Tests"
+if [ -f "scripts/promote-digest.sh" ] && [ -f "scripts/verify-artifact-identity.sh" ] && [ -n "$PYTHON_CMD" ]; then
+  TMP_SANDBOX=$(mktemp -d 2>/dev/null || mktemp -d -t promtest)
+  if [ -d "$TMP_SANDBOX" ]; then
+    cp -R kubernetes/environments "$TMP_SANDBOX/environments"
+    cp scripts/promote-digest.sh "$TMP_SANDBOX/promote-digest.sh"
+    cp scripts/verify-artifact-identity.sh "$TMP_SANDBOX/verify-artifact-identity.sh"
+    PROM_TEST_OUT=$(
+      cd "$TMP_SANDBOX" && \
+      git init -q && \
+      git config core.autocrlf false && \
+      git config user.name "validator" && \
+      git config user.email "validator@example.internal" && \
+      git add environments && \
+      git commit -q -m "bootstrap sentinel" && \
+      D1="sha256:1111111111111111111111111111111111111111111111111111111111111111" && \
+      D2="sha256:2222222222222222222222222222222222222222222222222222222222222222" && \
+      D_UNAPPROVED="sha256:3333333333333333333333333333333333333333333333333333333333333333" && \
+      SENTINEL="sha256:0000000000000000000000000000000000000000000000000000000000000000" && \
+      (bash promote-digest.sh --env dev --digest "$SENTINEL" --env-root environments >/dev/null 2>&1 && exit 1 || true) && \
+      (bash verify-artifact-identity.sh --env dev --digest "$SENTINEL" --env-root environments >/dev/null 2>&1 && exit 1 || true) && \
+      (bash promote-digest.sh --env qa --digest "$D1" --env-root environments >/dev/null 2>&1 && exit 1 || true) && \
+      bash promote-digest.sh --env dev --digest "$D1" --env-root environments >/dev/null && \
+      bash promote-digest.sh --env qa --digest "$D1" --env-root environments >/dev/null && \
+      bash promote-digest.sh --env staging --digest "$D1" --env-root environments >/dev/null && \
+      bash promote-digest.sh --env prod --digest "$D1" --env-root environments >/dev/null && \
+      bash verify-artifact-identity.sh --env prod --digest "$D1" --env-root environments >/dev/null && \
+      git add environments && git commit -q -m "promote D1" && \
+      bash promote-digest.sh --env dev --digest "$D2" --env-root environments >/dev/null && \
+      bash promote-digest.sh --env qa --digest "$D2" --env-root environments >/dev/null && \
+      bash promote-digest.sh --env staging --digest "$D2" --env-root environments >/dev/null && \
+      bash promote-digest.sh --env prod --digest "$D2" --env-root environments >/dev/null && \
+      git add environments && git commit -q -m "promote D2" && \
+      (bash promote-digest.sh --env prod --digest "$D_UNAPPROVED" --mode rollback --env-root environments >/dev/null 2>&1 && exit 1 || true) && \
+      bash promote-digest.sh --env prod --digest "$D1" --mode rollback --env-root environments >/dev/null && \
+      bash verify-artifact-identity.sh --env prod --digest "$D1" --env-root environments >/dev/null && \
+      echo "OK"
+    )
+    RC=$?
+    rm -rf "$TMP_SANDBOX"
+    if [ "$RC" -eq 0 ] && [ "$PROM_TEST_OUT" = "OK" ]; then
+      log_pass "Promotion lineage (dev->qa->staging->prod), sentinel rejection, and verified Git-history rollback tested in isolated sandbox"
+    else
+      log_fail "Promotion/rollback functional test failed"
+    fi
+  else
+    log_skip "Unable to create temporary sandbox directory"
+  fi
+else
+  log_skip "Promotion/verification scripts or Python unavailable"
+fi
+
+# ------------------------------------------------------------------------------
+# 21. Optional Runtime Tools & Live Cluster Artifact Verification
+# ------------------------------------------------------------------------------
+echo -e "\n21. Optional Runtime Tools & Live Artifact Identity Checks"
+if command -v hadolint >/dev/null 2>&1; then
+  if hadolint examples/sample-api/Dockerfile >/dev/null 2>&1; then
+    log_pass "hadolint Dockerfile lint passed"
+  else
+    log_fail "hadolint Dockerfile lint failed"
+  fi
+else
+  log_skip "hadolint not installed in PATH (Dockerfile lint skipped locally; runs in GitHub Actions)"
+fi
+
+if command -v actionlint >/dev/null 2>&1; then
+  if actionlint >/dev/null 2>&1; then
+    log_pass "actionlint GitHub Actions validation passed"
+  else
+    log_fail "actionlint GitHub Actions validation failed"
+  fi
+else
+  log_skip "actionlint not installed in PATH (workflow binary lint skipped)"
+fi
+
+if command -v docker >/dev/null 2>&1; then
+  log_skip "docker CLI detected, but live registry build/push/scan/attestation execution is scoped to GitHub Actions CI"
+else
+  log_skip "docker CLI not installed in PATH (container build, Trivy scan, Syft SBOM, GHCR push & OIDC attestation skipped)"
+fi
+
+if command -v kubectl >/dev/null 2>&1 && kubectl cluster-info >/dev/null 2>&1; then
+  log_skip "Live cluster reachable, but Milestone #27 Argo CD runtime sync & Pod imageID verification require manual environment deployment"
+else
+  log_skip "Runtime cluster unreachable; statically validated; Argo CD sync and Pod imageID observation skipped."
+fi
+
+# ------------------------------------------------------------------------------
 # Summary
 # ------------------------------------------------------------------------------
 echo -e "\n=============================================================================="
@@ -1051,7 +1386,7 @@ if [ "$FAIL_COUNT" -gt 0 ]; then
   echo "Validation completed with failures."
   exit 1
 elif [ "$SKIP_COUNT" -gt 0 ]; then
-  echo "Validation completed cleanly with $SKIP_COUNT optional check(s) skipped (Statically validated; external secret reconciliation / OpenBao server reachability / secret access / stateful recovery / multi-AZ scheduling behavior was not executed)."
+  echo "Validation completed cleanly with $SKIP_COUNT optional check(s) skipped (Statically validated; live container build / registry attestation / Argo CD sync / external secret / stateful / multi-AZ runtime behaviors were not executed)."
   exit 0
 else
   echo "Validation completed cleanly."

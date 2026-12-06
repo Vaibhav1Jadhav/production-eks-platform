@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-api
+spec:
+  replicas: 3
+  template:
+    metadata:
+      labels:
+        environment: prod
+    spec:
+      # For private GHCR packages, provision an out-of-band docker-registry Secret
+      # (or sync a read:packages token via Milestone #26 ExternalSecret) and attach:
+      # imagePullSecrets:
+      #   - name: ghcr-pull-secret
+      containers:
+        - name: sample-api
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: sample-api-env-config

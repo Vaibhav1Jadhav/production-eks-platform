@@ -1,0 +1,24 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: sample-api-staging
+  namespace: argocd
+  labels:
+    environment: staging
+    app.kubernetes.io/part-of: production-eks-platform
+spec:
+  project: sample-api
+  source:
+    repoURL: "https://github.com/Vaibhav1Jadhav/production-eks-platform.git"
+    targetRevision: main
+    path: kubernetes/environments/staging
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: sample-workloads-staging
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false
+      - PruneLast=true
