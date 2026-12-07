@@ -1302,7 +1302,9 @@ echo -e "\n20. Milestone #27: Promotion & Identity Script Functional Tests"
 if [ -f "scripts/promote-digest.sh" ] && [ -f "scripts/verify-artifact-identity.sh" ] && [ -n "$PYTHON_CMD" ]; then
   TMP_SANDBOX=$(mktemp -d 2>/dev/null || mktemp -d -t promtest)
   if [ -d "$TMP_SANDBOX" ]; then
-    cp -R kubernetes/environments "$TMP_SANDBOX/environments"
+    mkdir -p "$TMP_SANDBOX/kubernetes/workloads"
+    cp -R kubernetes/environments "$TMP_SANDBOX/kubernetes/environments"
+    cp -R kubernetes/workloads/sample-api "$TMP_SANDBOX/kubernetes/workloads/sample-api"
     cp scripts/promote-digest.sh "$TMP_SANDBOX/promote-digest.sh"
     cp scripts/verify-artifact-identity.sh "$TMP_SANDBOX/verify-artifact-identity.sh"
     PROM_TEST_OUT=$(
@@ -1311,29 +1313,29 @@ if [ -f "scripts/promote-digest.sh" ] && [ -f "scripts/verify-artifact-identity.
       git config core.autocrlf false && \
       git config user.name "validator" && \
       git config user.email "validator@example.internal" && \
-      git add environments && \
+      git add kubernetes && \
       git commit -q -m "bootstrap sentinel" && \
       D1="sha256:1111111111111111111111111111111111111111111111111111111111111111" && \
       D2="sha256:2222222222222222222222222222222222222222222222222222222222222222" && \
       D_UNAPPROVED="sha256:3333333333333333333333333333333333333333333333333333333333333333" && \
       SENTINEL="sha256:0000000000000000000000000000000000000000000000000000000000000000" && \
-      (bash promote-digest.sh --env dev --digest "$SENTINEL" --env-root environments >/dev/null 2>&1 && exit 1 || true) && \
-      (bash verify-artifact-identity.sh --env dev --digest "$SENTINEL" --env-root environments >/dev/null 2>&1 && exit 1 || true) && \
-      (bash promote-digest.sh --env qa --digest "$D1" --env-root environments >/dev/null 2>&1 && exit 1 || true) && \
-      bash promote-digest.sh --env dev --digest "$D1" --env-root environments >/dev/null && \
-      bash promote-digest.sh --env qa --digest "$D1" --env-root environments >/dev/null && \
-      bash promote-digest.sh --env staging --digest "$D1" --env-root environments >/dev/null && \
-      bash promote-digest.sh --env prod --digest "$D1" --env-root environments >/dev/null && \
-      bash verify-artifact-identity.sh --env prod --digest "$D1" --env-root environments >/dev/null && \
-      git add environments && git commit -q -m "promote D1" && \
-      bash promote-digest.sh --env dev --digest "$D2" --env-root environments >/dev/null && \
-      bash promote-digest.sh --env qa --digest "$D2" --env-root environments >/dev/null && \
-      bash promote-digest.sh --env staging --digest "$D2" --env-root environments >/dev/null && \
-      bash promote-digest.sh --env prod --digest "$D2" --env-root environments >/dev/null && \
-      git add environments && git commit -q -m "promote D2" && \
-      (bash promote-digest.sh --env prod --digest "$D_UNAPPROVED" --mode rollback --env-root environments >/dev/null 2>&1 && exit 1 || true) && \
-      bash promote-digest.sh --env prod --digest "$D1" --mode rollback --env-root environments >/dev/null && \
-      bash verify-artifact-identity.sh --env prod --digest "$D1" --env-root environments >/dev/null && \
+      (bash promote-digest.sh --env dev --digest "$SENTINEL" --env-root kubernetes/environments >/dev/null 2>&1 && exit 1 || true) && \
+      (bash verify-artifact-identity.sh --env dev --digest "$SENTINEL" --env-root kubernetes/environments >/dev/null 2>&1 && exit 1 || true) && \
+      (bash promote-digest.sh --env qa --digest "$D1" --env-root kubernetes/environments >/dev/null 2>&1 && exit 1 || true) && \
+      bash promote-digest.sh --env dev --digest "$D1" --env-root kubernetes/environments >/dev/null && \
+      bash promote-digest.sh --env qa --digest "$D1" --env-root kubernetes/environments >/dev/null && \
+      bash promote-digest.sh --env staging --digest "$D1" --env-root kubernetes/environments >/dev/null && \
+      bash promote-digest.sh --env prod --digest "$D1" --env-root kubernetes/environments >/dev/null && \
+      bash verify-artifact-identity.sh --env prod --digest "$D1" --env-root kubernetes/environments >/dev/null && \
+      git add kubernetes/environments && git commit -q -m "promote D1" && \
+      bash promote-digest.sh --env dev --digest "$D2" --env-root kubernetes/environments >/dev/null && \
+      bash promote-digest.sh --env qa --digest "$D2" --env-root kubernetes/environments >/dev/null && \
+      bash promote-digest.sh --env staging --digest "$D2" --env-root kubernetes/environments >/dev/null && \
+      bash promote-digest.sh --env prod --digest "$D2" --env-root kubernetes/environments >/dev/null && \
+      git add kubernetes/environments && git commit -q -m "promote D2" && \
+      (bash promote-digest.sh --env prod --digest "$D_UNAPPROVED" --mode rollback --env-root kubernetes/environments >/dev/null 2>&1 && exit 1 || true) && \
+      bash promote-digest.sh --env prod --digest "$D1" --mode rollback --env-root kubernetes/environments >/dev/null && \
+      bash verify-artifact-identity.sh --env prod --digest "$D1" --env-root kubernetes/environments >/dev/null && \
       echo "OK"
     )
     RC=$?
@@ -1341,7 +1343,7 @@ if [ -f "scripts/promote-digest.sh" ] && [ -f "scripts/verify-artifact-identity.
     if [ "$RC" -eq 0 ] && [ "$PROM_TEST_OUT" = "OK" ]; then
       log_pass "Promotion lineage (dev->qa->staging->prod), sentinel rejection, and verified Git-history rollback tested in isolated sandbox"
     else
-      log_fail "Promotion/rollback functional test failed"
+      log_fail "Promotion/rollback functional test failed: $PROM_TEST_OUT"
     fi
   else
     log_skip "Unable to create temporary sandbox directory"
