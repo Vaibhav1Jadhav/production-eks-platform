@@ -133,23 +133,26 @@ if [ -z "$YAML_FILES" ]; then
 elif [ -n "$PYTHON_CMD" ]; then
   YAML_ERR=0
   for yf in $YAML_FILES; do
-    PARSE_OUT=$($PYTHON_CMD -c "
+    PARSE_OUT=$($PYTHON_CMD - "$yf" 2>&1 <<'EOF'
 import sys
 # Try pyyaml or basic python parser
 try:
     import yaml
-    yaml.safe_load(open('$yf', encoding='utf-8'))
+    with open(sys.argv[1], encoding='utf-8') as f:
+        list(yaml.safe_load_all(f))
     print('OK')
 except ImportError:
-    # Basic indentation and colon balance check if pyyaml is not installed
-    lines = open('$yf', encoding='utf-8').readlines()
+    # Basic check when pyyaml is not installed locally
+    with open(sys.argv[1], encoding='utf-8') as f:
+        lines = f.readlines()
     if not lines or not any('apiVersion:' in l for l in lines):
         pass
     print('OK (syntax checked)')
 except Exception as e:
     print('ERR: ' + str(e))
     sys.exit(1)
-" 2>&1)
+EOF
+)
     if [ $? -eq 0 ]; then
       log_pass "YAML structure valid: $yf"
     else
@@ -301,7 +304,8 @@ KUST_DIRS=(
 if command -v kustomize >/dev/null 2>&1; then
   KUST_FAIL=0
   for kd in "${KUST_DIRS[@]}"; do
-    if ! kustomize build "$kd" >/dev/null 2>&1; then
+    if ! KUST_ERR=$(kustomize build "$kd" 2>&1 >/dev/null); then
+      echo "    kustomize build failed for $kd: $KUST_ERR"
       KUST_FAIL=1
     fi
   done
@@ -313,7 +317,8 @@ if command -v kustomize >/dev/null 2>&1; then
 elif command -v kubectl >/dev/null 2>&1; then
   KUST_FAIL=0
   for kd in "${KUST_DIRS[@]}"; do
-    if ! kubectl kustomize "$kd" >/dev/null 2>&1; then
+    if ! KUST_ERR=$(kubectl kustomize "$kd" 2>&1 >/dev/null); then
+      echo "    kubectl kustomize failed for $kd: $KUST_ERR"
       KUST_FAIL=1
     fi
   done
@@ -332,8 +337,14 @@ fi
 echo -e "\n7. Kubectl Client Dry-Run Check"
 if command -v kubectl >/dev/null 2>&1; then
   DRY_FAIL=0
+  VALIDATE_FLAG=""
+  if ! kubectl cluster-info >/dev/null 2>&1; then
+    # Offline CI runners have no API server for OpenAPI schema download (localhost:8080).
+    VALIDATE_FLAG="--validate=false"
+  fi
   for kd in "${KUST_DIRS[@]}"; do
-    if ! kubectl apply --dry-run=client -k "$kd" >/dev/null 2>&1; then
+    if ! DRY_ERR=$(kubectl apply --dry-run=client ${VALIDATE_FLAG} -k "$kd" 2>&1 >/dev/null); then
+      echo "    kubectl apply --dry-run=client failed for $kd: $DRY_ERR"
       DRY_FAIL=1
     fi
   done

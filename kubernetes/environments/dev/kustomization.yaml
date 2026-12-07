@@ -22,7 +22,13 @@ patches:
       kind: Namespace
       name: sample-workloads
   - path: deployment-patch.yaml
+    target:
+      kind: Deployment
+      name: sample-api
   - path: pdb-patch.yaml
+    target:
+      kind: PodDisruptionBudget
+      name: sample-api
 
 replacements:
   - source:

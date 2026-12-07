@@ -22,6 +22,9 @@ patches:
       kind: Namespace
       name: sample-workloads
   - path: deployment-patch.yaml
+    target:
+      kind: Deployment
+      name: sample-api
 
 replacements:
   - source:
