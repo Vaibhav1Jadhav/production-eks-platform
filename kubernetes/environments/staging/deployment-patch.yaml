@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-api
+spec:
+  replicas: 3
+  template:
+    metadata:
+      labels:
+        environment: staging
+    spec:
+      containers:
+        - name: sample-api
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: sample-api-env-config

@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sample-api-env-config
+  labels:
+    app.kubernetes.io/name: sample-api
+    app.kubernetes.io/component: config
+    app.kubernetes.io/part-of: production-eks-platform
+data:
+  ENVIRONMENT: "prod"
+  LOG_LEVEL: "warn"
+  STARTUP_DELAY_SECONDS: "0"
+  SIMULATE_UNREADY: "false"
+  SIMULATE_LIVENESS_FAILURE: "false"

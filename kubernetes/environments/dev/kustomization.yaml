@@ -1,0 +1,43 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: sample-workloads-dev
+
+resources:
+  - ../../workloads/sample-api
+  - ../_shared/bootstrap-guard
+  - configmap.yaml
+
+# Immutable artifact identity pinned by SHA-256 digest only (never mutable tags).
+# BOOTSTRAP_SENTINEL (all-zeros) is intentionally NON-DEPLOYABLE and blocked by
+# PreSync guard, promote-digest.sh, and CI checks until replaced by a real build.
+images:
+  - name: sample-api
+    newName: ghcr.io/vaibhav1jadhav/sample-api
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # BOOTSTRAP_SENTINEL: NON-DEPLOYABLE
+
+patches:
+  - path: namespace-patch.yaml
+    target:
+      kind: Namespace
+      name: sample-workloads
+  - path: deployment-patch.yaml
+    target:
+      kind: Deployment
+      name: sample-api
+  - path: pdb-patch.yaml
+    target:
+      kind: PodDisruptionBudget
+      name: sample-api
+
+replacements:
+  - source:
+      kind: Deployment
+      name: sample-api
+      fieldPath: spec.template.spec.containers.[name=sample-api].image
+    targets:
+      - select:
+          kind: Job
+          name: artifact-bootstrap-guard
+        fieldPaths:
+          - spec.template.spec.containers.[name=guard].env.[name=TARGET_IMAGE].value

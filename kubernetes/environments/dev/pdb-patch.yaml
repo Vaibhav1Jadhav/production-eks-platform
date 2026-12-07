@@ -1,0 +1,7 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sample-api
+spec:
+  # Dev runs 1 replica; minAvailable: 0 avoids blocking voluntary node drains.
+  minAvailable: 0

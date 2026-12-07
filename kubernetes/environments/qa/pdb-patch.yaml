@@ -1,0 +1,7 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sample-api
+spec:
+  # QA runs 2 replicas; minAvailable: 1 guarantees replicas (2) > minAvailable (1).
+  minAvailable: 1

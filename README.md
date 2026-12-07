@@ -55,6 +55,8 @@ Our platform design establishes clean boundaries between node-level control plan
   $$\text{Base64 Encoding} \ne \text{Secret Management}$$
 - **[External Secrets Trust-Boundary & Synchronization Flow](architecture/diagrams/external-secrets-trust-boundaries.md)**: Visualizes the end-to-end credential lifecycle from AWS Secrets Manager through External Secrets Operator (IRSA) into Kubernetes Secrets, contrasting environment variables, volume projections, and `subPath` mounts against running application memory adoption and downstream authentication. Demonstrates the reliability principle:
   $$\text{Secret Synchronization} \ne \text{Application Credential Adoption}$$
+- **[Immutable Artifact Promotion & Lifecycle Architecture](architecture/diagrams/immutable-artifact-lifecycle.md)**: Visualizes the build-once, digest-pinned delivery lifecycle across Dev, QA, Staging, and Production with GHCR OIDC attestations, Kustomize environment overlays, Argo CD `PreSync` bootstrap guards, and multi-layer `imageID` verification. Demonstrates the delivery principle:
+  $$\text{Version Tag} \ne \text{Immutable Artifact Identity}$$
 
 ---
 
@@ -104,6 +106,14 @@ Our platform design establishes clean boundaries between node-level control plan
 - **Controller vs. Workload Identity Decoupling:** Decouples credentials by assigning access exclusively to the controller, while application workloads possess zero cloud IAM or OpenBao permissions.
 - **Complete Delivery Plane Staleness Model:** Formally proves that updating Kubernetes Secrets does not mutate running process environment tables (`execve` boundary), updates directory volume mounts asynchronously, and never updates `subPath` volume mounts, requiring explicit deployment rollouts.
 
+### 7. Immutable Artifact Promotion & GitOps Delivery Strategy
+- **Build Once, Identify by Digest:** Multi-stage container build in [`examples/sample-api/Dockerfile`](examples/sample-api/Dockerfile) pinned to a verified `python:3.11-slim-bookworm@sha256:...` base index digest with zero baked-in environment configuration.
+- **Supply-Chain Controls (`.github/workflows/`):** SHA-pinned GitHub Actions running Hadolint, `--test-mode` tests, Trivy vulnerability scanning, Syft SPDX-JSON SBOM generation, GHCR publication (`GITHUB_TOKEN` `packages: write`), and GitHub OIDC (`id-token: write`) provenance and SBOM attestations.
+- **No-Rebuild Environment Promotion:** [`scripts/promote-digest.sh`](scripts/promote-digest.sh) and [`.github/workflows/promote-artifact.yml`](.github/workflows/promote-artifact.yml) promote the exact same immutable `sha256:...` digest sequentially across `kubernetes/environments/{dev,qa,staging,prod}/` while preserving externalized `ConfigMap`s and base #21–#23 invariants.
+- **Dual Production Control Boundaries:** Separates GitHub Protected Environment (`prod`) + branch protection from Argo CD manual sync authorization in [`gitops/argocd/`](gitops/argocd/). Enforces bootstrap safety via the `PreSync` `artifact-bootstrap-guard` Job.
+- **Multi-Layer Identity Verification:** [`scripts/verify-artifact-identity.sh`](scripts/verify-artifact-identity.sh) verifies Git desired state, registry OCI index vs. platform manifest vs. config digests, and live Pod `imageID` semantics.
+- **Prerequisites & Setup:** Requires GitHub Actions + GHCR (`packages: write`), optional narrowly scoped GitHub App token (`PROMOTION_APP_ID`) for automated PR status triggers, protected `prod` GitHub Environment, and an Argo CD controller referencing `gitops/argocd/`. *(Local static checks run offline via `./scripts/validate.sh`; live container, registry, and cluster checks are marked `SKIPPED` when offline.)*
+
 ---
 
 ## Architecture Decision Records (ADR)
@@ -120,6 +130,8 @@ Our platform design establishes clean boundaries between node-level control plan
   Evaluates native secret storage, Base64 representation limits, RBAC resource scoping, volume mount delivery vs environment variables, and rotation boundaries before external secret managers.
 - **[ADR-006: External Secrets Synchronization & Application Adoption Strategy](architecture/adr/ADR-006-external-secrets-adoption.md)**
   Evaluates External Secrets Operator (ESO), AWS Secrets Manager integration, alternative backends (OpenBao, Vault), exclusion of Vaultwarden, EKS IRSA identity decoupling, namespaced SecretStores, and the distinction between secret synchronization and runtime application adoption.
+- **[ADR-007: Immutable Artifact Promotion Across Environments](architecture/adr/ADR-007-immutable-artifact-promotion.md)**
+  Evaluates multi-stage digest-pinned builds, GHCR + OIDC supply-chain attestations, zero-rebuild Kustomize digest promotion, Argo CD sync policies, dual production approval gates, OCI index vs. `imageID` verification, and rollback boundaries.
 
 ---
 
@@ -163,6 +175,14 @@ Our platform design establishes clean boundaries between node-level control plan
   - **[Scenario 3: Premature Old-Credential Revocation](failure-scenarios/external-secrets/premature-revocation.md)**: Dissects the failure storm caused when an upstream datastore revokes old credentials before ESO synchronizes and workloads complete a rollout.
   - **[Validation Evidence: Milestone #26 Security & Evidence Report](failure-scenarios/external-secrets/validation.md)**: Comprehensive evidence matrix covering static CRD schemas, IAM least privilege, zero credential logging, and regression checks.
 
+### Immutable Artifact Promotion (Milestone #27)
+- **[Artifact Promotion Failure Scenarios & Validation](failure-scenarios/artifact-promotion/README.md)**:
+  - **[Registry & Identity Failures (#1–#4)](failure-scenarios/artifact-promotion/registry-and-identity-failures.md)**: Mutable tag overwrites, environment build drift, purged registry digests, and private GHCR `imagePullSecrets` failures.
+  - **[CI & Supply-Chain Failures (#5–#7)](failure-scenarios/artifact-promotion/ci-supply-chain-failures.md)**: Trivy vulnerability gate failures, Syft SBOM errors, and OIDC provenance attestation mismatches.
+  - **[Promotion & Governance Failures (#8–#12)](failure-scenarios/artifact-promotion/promotion-and-governance-failures.md)**: Wrong-commit promotions, ConfigMap drift, approval bypasses, concurrent promotion races, and partial multi-env promotions.
+  - **[GitOps Deployment & Rollback Failures (#13–#16)](failure-scenarios/artifact-promotion/gitops-deployment-and-rollback-failures.md)**: Argo CD `PreSync` sentinel blocks, `Synced ≠ Healthy`, unauthorized manual `kubectl` mutations, and unavailable rollback targets.
+  - **[Validation Evidence: Milestone #27 Security & Evidence Report](failure-scenarios/artifact-promotion/validation.md)**: Complete static/sandbox validation matrix and skipped runtime dependency record.
+
 ---
 
 ## Operational Runbooks
@@ -185,6 +205,9 @@ Our platform design establishes clean boundaries between node-level control plan
 - **[Runbook: External Secret Synchronization & Application Adoption Failure](runbooks/external-secret-sync-and-adoption-failure.md)**
   Outside-in diagnostic hierarchy tracing external secret reconciliation and workload adoption:
   $$\text{Downstream Auth Failure} \longrightarrow \text{Provider Secret Version} \longrightarrow \text{IRSA Authentication} \longrightarrow \text{SecretStore Ready} \longrightarrow \text{ExternalSecret Synced} \longrightarrow \text{Delivery Mechanism} \longrightarrow \text{Pod Restart} \longrightarrow \text{Downstream Verification}$$
+- **[Runbook: Immutable Artifact Promotion & Rollback](runbooks/immutable-artifact-promotion-and-rollback.md)**
+  End-to-end operational workflow for build, verification, promotion, and digest rollback:
+  $$\text{Build Once} \longrightarrow \text{Verify Digest \& Attestation} \longrightarrow \text{Promote (Dev/QA/Staging/Prod)} \longrightarrow \text{Argo CD Sync} \longrightarrow \text{Verify Runtime imageID} \longrightarrow \text{Rollback if Needed}$$
 
 ---
 
@@ -207,6 +230,7 @@ This repository serves as the practical evidence layer for the LinkedIn series *
 | :--- | :--- | :--- | :--- | :--- |
 | **#25** | Kubernetes Secrets — Base64 ≠ Secret Management | *"Who Can Retrieve the Credential, Where Does It Live, and Where Can It Leak?"* | **Implementation available** *(LinkedIn publication pending)* | [Workload Manifests](kubernetes/workloads/secret-demo/) • [ADR-005](architecture/adr/ADR-005-kubernetes-secret-handling-strategy.md) • [Secret Trust-Boundary Flow](architecture/diagrams/secret-trust-boundary-flow.md) • [Runbook](runbooks/secret-access-and-delivery-failure.md) • [Failure Scenarios](failure-scenarios/secrets/) • [Validation Evidence](failure-scenarios/secrets/validation.md) |
 | **#26** | External Secrets Management — Sync ≠ Adoption | *"If External Secrets Operator Synced the New Secret, Why Is the App Still Failing?"* | **Implementation available** *(LinkedIn publication pending)* | [AWS Manifests](kubernetes/workloads/external-secret-demo/) • [OpenBao Manifests](kubernetes/workloads/openbao-external-secret-demo/) • [ADR-006](architecture/adr/ADR-006-external-secrets-adoption.md) • [External Secrets Architecture](architecture/diagrams/external-secrets-trust-boundaries.md) • [Runbook](runbooks/external-secret-sync-and-adoption-failure.md) • [Failure Scenarios](failure-scenarios/external-secrets/) • [Validation Evidence](failure-scenarios/external-secrets/validation.md) |
+| **#27** | Immutable Artifact Promotion Across Environments | *"Dev and Staging Passed. How Do We Guarantee Production Runs the Exact Same Artifact?"* | **Implementation available** *(LinkedIn publication pending)* | [Dockerfile](examples/sample-api/Dockerfile) • [CI Workflows](.github/workflows/) • [Env Overlays](kubernetes/environments/) • [Argo CD](gitops/argocd/) • [Promotion Scripts](scripts/) • [ADR-007](architecture/adr/ADR-007-immutable-artifact-promotion.md) • [Lifecycle Diagram](architecture/diagrams/immutable-artifact-lifecycle.md) • [Runbook](runbooks/immutable-artifact-promotion-and-rollback.md) • [Failure Scenarios](failure-scenarios/artifact-promotion/) • [Validation Evidence](failure-scenarios/artifact-promotion/validation.md) |
 
 ---
 

@@ -1,0 +1,26 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: sample-api-dev
+  namespace: argocd
+  labels:
+    environment: dev
+    app.kubernetes.io/part-of: production-eks-platform
+spec:
+  project: sample-api
+  source:
+    repoURL: "https://github.com/Vaibhav1Jadhav/production-eks-platform.git"
+    targetRevision: main
+    path: kubernetes/environments/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: sample-workloads-dev
+  syncPolicy:
+    # Automated sync for non-production; PreSync hook artifact-bootstrap-guard blocks
+    # deployment while BOOTSTRAP_SENTINEL (sha256:0000...0000) is active.
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false
+      - PruneLast=true

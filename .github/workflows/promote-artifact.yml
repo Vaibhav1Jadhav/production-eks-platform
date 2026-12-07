@@ -1,0 +1,201 @@
+name: Promote Immutable Artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: "Immutable OCI SHA-256 digest (sha256:<64-hex>)"
+        required: true
+        type: string
+      target_environment:
+        description: "Target promotion environment"
+        required: true
+        type: choice
+        options:
+          - dev
+          - qa
+          - staging
+          - prod
+      mode:
+        description: "Operation mode"
+        required: true
+        default: promote
+        type: choice
+        options:
+          - promote
+          - rollback
+      source_commit:
+        description: "Source Git commit SHA that built this digest (traceability)"
+        required: true
+        type: string
+      change_reason:
+        description: "Audit justification / ticket reference"
+        required: true
+        type: string
+
+# Prevent overlapping concurrent promotions to the same environment without
+# cancelling an in-flight commit or PR creation.
+concurrency:
+  group: promote-${{ inputs.target_environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: vaibhav1jadhav/sample-api
+
+jobs:
+  promote-overlay:
+    name: Promote Digest to ${{ inputs.target_environment }}
+    runs-on: ubuntu-latest
+    # Enforces GitHub Protected Environment approval gates (e.g., required reviewers for prod).
+    # Distinct from Argo CD prod manual-sync RBAC authorization.
+    environment: ${{ inputs.target_environment }}
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: read
+      attestations: read
+
+    steps:
+      - name: Mint narrowly scoped GitHub App token if configured
+        id: app_token
+        if: ${{ vars.PROMOTION_APP_ID != '' }}
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.PROMOTION_APP_ID }}
+          private-key: ${{ secrets.PROMOTION_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Resolve PR authentication token
+        id: pr_auth
+        env:
+          APP_TOK: ${{ steps.app_token.outputs.token }}
+        run: |
+          if [ -n "$APP_TOK" ]; then
+            echo "mode=github-app" >> "$GITHUB_OUTPUT"
+            echo "Using narrowly scoped GitHub App installation token (triggers required PR status checks)."
+          else
+            echo "mode=github-token" >> "$GITHUB_OUTPUT"
+            echo "PROMOTION_APP_ID not set; using GITHUB_TOKEN with full inline validation (NOTE: GITHUB_TOKEN PRs do not trigger downstream on:pull_request checks)."
+          fi
+
+      - name: Checkout main branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
+
+      - name: Authenticate to GHCR for private/public package inspection
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.3.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify inputs, non-sentinel guard & attestation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+          INPUT_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          INPUT_REASON: ${{ inputs.change_reason }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          SENTINEL="sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          if ! printf '%s' "$INPUT_DIGEST" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
+            echo "ERROR: Invalid image_digest '$INPUT_DIGEST'."
+            exit 1
+          fi
+          if [ "$INPUT_DIGEST" = "$SENTINEL" ]; then
+            echo "ERROR: All-zero bootstrap sentinel is non-deployable and cannot be promoted."
+            exit 1
+          fi
+          if ! printf '%s' "$INPUT_SOURCE_COMMIT" | grep -Eq '^[a-f0-9]{7,40}$'; then
+            echo "ERROR: Invalid source_commit '$INPUT_SOURCE_COMMIT'. Expected 7-40 lowercase hex SHA."
+            exit 1
+          fi
+          if [ -z "$INPUT_REASON" ]; then
+            echo "ERROR: change_reason must not be empty."
+            exit 1
+          fi
+          gh attestation verify "oci://${REGISTRY}/${IMAGE_NAME}@${INPUT_DIGEST}" \
+            --owner "$REPO_OWNER"
+
+      - name: Apply digest update without rebuilding image
+        env:
+          INPUT_ENV: ${{ inputs.target_environment }}
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          bash scripts/promote-digest.sh \
+            --env "$INPUT_ENV" \
+            --digest "$INPUT_DIGEST" \
+            --mode "$INPUT_MODE"
+
+      - name: Run complete inline validation & registry identity checks
+        env:
+          INPUT_ENV: ${{ inputs.target_environment }}
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          bash scripts/validate.sh
+          bash scripts/verify-artifact-identity.sh \
+            --env "$INPUT_ENV" \
+            --digest "$INPUT_DIGEST" \
+            --image "${REGISTRY}/${IMAGE_NAME}" \
+            --check-registry
+
+      - name: Create promotion Pull Request to main
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
+          INPUT_ENV: ${{ inputs.target_environment }}
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          INPUT_REASON: ${{ inputs.change_reason }}
+          TRIGGER_ACTOR: ${{ github.actor }}
+          AUTH_MODE: ${{ steps.pr_auth.outputs.mode }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          SHORT_DIGEST=$(printf '%s' "$INPUT_DIGEST" | cut -c8-19)
+          BRANCH="promote/${INPUT_ENV}-${SHORT_DIGEST}-${RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add "kubernetes/environments/${INPUT_ENV}/kustomization.yaml"
+          if git diff --cached --quiet; then
+            echo "Target environment already pins ${INPUT_DIGEST}; no PR needed."
+            exit 0
+          fi
+          git commit -m "promote(${INPUT_ENV}): pin sample-api@${SHORT_DIGEST} (${INPUT_MODE})" \
+            -m "Source-Commit: ${INPUT_SOURCE_COMMIT}" \
+            -m "Image-Digest: ${INPUT_DIGEST}" \
+            -m "Actor: ${TRIGGER_ACTOR}" \
+            -m "Reason: ${INPUT_REASON}"
+          git push origin "$BRANCH"
+          PR_BODY=$(cat <<EOF
+          ## Artifact Promotion Request
+          - **Environment:** \`${INPUT_ENV}\`
+          - **Mode:** \`${INPUT_MODE}\`
+          - **Immutable Digest:** \`${INPUT_DIGEST}\`
+          - **Source Commit:** \`${INPUT_SOURCE_COMMIT}\`
+          - **Initiated By:** \`${TRIGGER_ACTOR}\`
+          - **Auth Mode:** \`${AUTH_MODE}\`
+          - **Reason:** ${INPUT_REASON}
+
+          ### Verification Notes
+          - Image was **not rebuilt** during promotion.
+          - GitHub attestation verified against \`${GITHUB_REPOSITORY_OWNER}\`.
+          - Inline \`scripts/validate.sh\` and desired-state identity checks passed before PR creation.
+          - Remember: Merging updates Git desired state only; verify Argo CD sync and running Pod \`imageID\` after merge.
+          EOF
+          )
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "promote(${INPUT_ENV}): sample-api@${SHORT_DIGEST} (${INPUT_MODE})" \
+            --body "$PR_BODY"

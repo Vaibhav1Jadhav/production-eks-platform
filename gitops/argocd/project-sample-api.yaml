@@ -1,0 +1,38 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: sample-api
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: production-eks-platform
+spec:
+  description: "Scoped GitOps project for immutable sample-api promotion across dev, qa, staging, and prod"
+  sourceRepos:
+    - "https://github.com/Vaibhav1Jadhav/production-eks-platform.git"
+  destinations:
+    - namespace: sample-workloads-dev
+      server: https://kubernetes.default.svc
+    - namespace: sample-workloads-qa
+      server: https://kubernetes.default.svc
+    - namespace: sample-workloads-staging
+      server: https://kubernetes.default.svc
+    - namespace: sample-workloads-prod
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ServiceAccount
+    - group: apps
+      kind: Deployment
+    - group: batch
+      kind: Job
+    - group: policy
+      kind: PodDisruptionBudget
+  orphanedResources:
+    warn: true
