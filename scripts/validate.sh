@@ -20,6 +20,12 @@ log_pass() {
 
 log_fail() {
   echo -e "  [FAIL] $1"
+  if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+    # Emit concise single-line workflow command so CI check annotations pinpoint the failure
+    local clean_msg
+    clean_msg=$(printf '%s' "$1" | tr '\n' ' ')
+    echo "::error::$clean_msg"
+  fi
   FAIL_COUNT=$((FAIL_COUNT + 1))
 }
 
@@ -303,47 +309,46 @@ KUST_DIRS=(
 )
 if command -v kustomize >/dev/null 2>&1; then
   KUST_FAIL=0
+  KUST_DETAIL=""
   for kd in "${KUST_DIRS[@]}"; do
     if ! KUST_ERR=$(kustomize build "$kd" 2>&1 >/dev/null); then
       echo "    kustomize build failed for $kd: $KUST_ERR"
+      KUST_DETAIL="$kd ($KUST_ERR)"
       KUST_FAIL=1
     fi
   done
   if [ "$KUST_FAIL" -eq 0 ]; then
     log_pass "kustomize build succeeded for all workloads and environment overlays"
   else
-    log_fail "kustomize build failed for one or more workloads/overlays"
+    log_fail "kustomize build failed for $KUST_DETAIL"
   fi
 elif command -v kubectl >/dev/null 2>&1; then
   KUST_FAIL=0
+  KUST_DETAIL=""
   for kd in "${KUST_DIRS[@]}"; do
     if ! KUST_ERR=$(kubectl kustomize "$kd" 2>&1 >/dev/null); then
       echo "    kubectl kustomize failed for $kd: $KUST_ERR"
+      KUST_DETAIL="$kd ($KUST_ERR)"
       KUST_FAIL=1
     fi
   done
   if [ "$KUST_FAIL" -eq 0 ]; then
     log_pass "kubectl kustomize succeeded for all workloads and environment overlays"
   else
-    log_fail "kubectl kustomize failed for one or more workloads/overlays"
+    log_fail "kubectl kustomize failed for $KUST_DETAIL"
   fi
 else
   log_skip "kustomize or kubectl not installed in PATH (rendering check skipped)"
 fi
 
 # ------------------------------------------------------------------------------
-# 7. Kubectl Client Dry-Run (Optional Tool Check)
+# 7. Kubectl Client Dry-Run (Optional Tool + Reachable API Discovery Check)
 # ------------------------------------------------------------------------------
 echo -e "\n7. Kubectl Client Dry-Run Check"
-if command -v kubectl >/dev/null 2>&1; then
+if command -v kubectl >/dev/null 2>&1 && kubectl cluster-info >/dev/null 2>&1; then
   DRY_FAIL=0
-  VALIDATE_FLAG=""
-  if ! kubectl cluster-info >/dev/null 2>&1; then
-    # Offline CI runners have no API server for OpenAPI schema download (localhost:8080).
-    VALIDATE_FLAG="--validate=false"
-  fi
   for kd in "${KUST_DIRS[@]}"; do
-    if ! DRY_ERR=$(kubectl apply --dry-run=client ${VALIDATE_FLAG} -k "$kd" 2>&1 >/dev/null); then
+    if ! DRY_ERR=$(kubectl apply --dry-run=client -k "$kd" 2>&1 >/dev/null); then
       echo "    kubectl apply --dry-run=client failed for $kd: $DRY_ERR"
       DRY_FAIL=1
     fi
@@ -353,6 +358,8 @@ if command -v kubectl >/dev/null 2>&1; then
   else
     log_fail "kubectl apply --dry-run=client failed"
   fi
+elif command -v kubectl >/dev/null 2>&1; then
+  log_skip "Runtime cluster unreachable; kubectl apply --dry-run=client skipped (API discovery requires cluster; offline kustomize rendering verified above)"
 else
   log_skip "kubectl not installed in PATH (client dry-run skipped)"
 fi
