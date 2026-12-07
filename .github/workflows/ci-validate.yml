@@ -4,11 +4,6 @@ on:
   pull_request:
     branches:
       - main
-  push:
-    branches:
-      - "feat/**"
-      - "fix/**"
-      - "promote/**"
 
 # Strictly read-only: untrusted PRs never receive package, OIDC, or write permissions.
 permissions:
