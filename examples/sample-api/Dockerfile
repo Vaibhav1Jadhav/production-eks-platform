@@ -46,8 +46,14 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080
 
-# Create unprivileged application user (UID/GID 10001 matches Kubernetes PodSecurityContext)
-RUN groupadd -g 10001 appgroup && \
+# Patch Debian security updates, remove unused packaging tools (zero runtime pip deps),
+# and create unprivileged application user (UID/GID 10001 matches Kubernetes PodSecurityContext)
+# hadolint ignore=DL3005
+RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/* && \
+    python -m pip uninstall -y pip setuptools wheel && \
+    groupadd -g 10001 appgroup && \
     useradd -u 10001 -g appgroup -s /sbin/nologin -M appuser
 
 # Copy verified application entrypoint from builder stage
